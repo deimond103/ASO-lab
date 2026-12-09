@@ -1,0 +1,58 @@
+Per fer la practica he començat fent el que demanen. Triar el llenguatge catalan i anar fent.. S'obre una UI basica i ara toca començar a fer coses amb la terminal per fer la instalacio del nou SO.
+
+lspci -> Es el llistat de controladores i interficies interns conctades a al VM (un llistat d'un huevo de coses, models de les maquines i tot)
+lsusb -> Son les coses conectades als USB (el root hub)
+dmesg -> Et mostra el nom real dels lspci en el /dev !
+
+STA standard -> Aixo de fer servir sd[a-z]?
+
+
+___
+#### 1.4.2 
+Ara ens introdueixen a `gdisk`... la IA diu que primer mire el size de la memoria RAM amb `free -h`.
+Despres per fer servir gdisk fem `gdisk /dev/sda` per accedir a la eina per fer la particio! Aqui ens ha de sortir lo de command(? help).
+
+gdisk tutorial:
+
+- p: mostrar las taules
+- o: per borra la taula de particions(buidar el GUID de GPT) per fer noves particions
+- n: crear nova particio
+	Per fer servir "n" hi han moltes coses a fer... Perimer ens pregunta el numero, podem deixarho en default per que es fa en ordre, despres first Sector: el deixem en default. Desres el Last Sector, que es fer un +x{K,M,G}... on x el el valor i diem que volem, si GB, MB...
+	
+Ara al fer el p veurem tot com toca si seguim el que ens diuen. !!!! RECORDA FER W PER GUARDAR!
+
+"partprobe" serveix per esegurarnos que s'ha refresvat el partition device.. per verificarho, fem "partprobe /dev/sda" i ja esta! (la ia tambe ha mencionat "lsblk /dev/sda".. pero no se el que fa del tot, mostra les partions)
+
+(
+### Resum dels codis hexadecimals GPT (`gdisk`)
+
+En una taula de particions **GPT**, cada partició té un identificador intern (GUID) que indica al firmware UEFI i al nucli de Linux quina funció té. L'eina `gdisk` resumeix aquests identificadors llargs en codis hexadecimals de 4 caràcters:
+
+| Codi | Tipus de partició | Funció al sistema |
+| --- | --- | --- |
+| **`EF00`** | EFI System Partition (ESP) | Reserva l'espai (en format FAT32) on el firmware UEFI busca els carregadors d'arrencada `.efi` (com GRUB) en encendre la màquina. |
+| **`8304`** | Linux x86-64 root (`/`) | Marca específicament la partició arrel del sistema operatiu per a arquitectura x86 de 64 bits. |
+| **`8300`** | Linux filesystem (genèric) | Identifica qualsevol partició estàndard de dades Linux (com `/usr/local` o la futura `sda6`) pensada per contenir un sistema de fitxers com `ext4`. |
+| **`8302`** | Linux `/home` | Indica que la partició està dedicada als directoris personals dels usuaris, separant les dades d'usuari dels binaris del sistema. |
+| **`8200`** | Linux swap | Avisa el nucli que la partició no conté un sistema de fitxers muntable, sinó memòria d'intercanvi (*swap*) en cru. |
+
+)
+
+
+El seguent que hem de fer son el File systems del SO en les partricions que hem fet! per ferho farem:
+
+// 1. Partició EFI (ESP): OBLIGATÒRIAMENT en FAT32 (vfat).
+// El firmware UEFI només sap llegir sistemes FAT per carregar el bootloader GRUB.
+mkfs -t vfat /dev/sda1
+
+// 2. Particions de dades Linux: formatades en ext4 (estàndard de facto a Linux, amb journaling).
+mkfs -t ext4 /dev/sda2   # Futura arrel (/)
+mkfs -t ext4 /dev/sda3   # Futur /usr/local
+mkfs -t ext4 /dev/sda4   # Futur /home
+
+// 3. Àrea d'intercanvi (Swap): no porta sistema de fitxers, només s'inicialitza la capçalera swap.
+mkswap /dev/sda5
+
+
+
+

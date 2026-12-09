@@ -1,0 +1,225 @@
+## 1. Fitxa de Context del Lab 1 (ASO — FIB UPC)
+
+Aquest document resumeix el **Lab 1: Installation of the OS** d'Administració de Sistemes Operatius (ASO), centrat en la instal·lació manual des de zero d'un sistema **Debian/Linux** sobre una màquina virtual Intel x86 gestionada amb **OpenNebula** (`[https://virtech.fib.upc.edu/](https://virtech.fib.upc.edu/)`).
+
+* **Objectiu final:** Aconseguir un sistema Debian funcional capaç d'arrencar de manera autònoma (UEFI + GRUB), muntar els seus sistemes de fitxers per UUID, gestionar serveis amb `systemd` i permetre accés remot per SSH des de la xarxa de la UPC (o via VPN).
+* **Entorn d'arrencada inicial (*jump-start*):** Plantilla `GParted-UEFI` accessible per consola remota **VNC**. Funciona en memòria RAM (dispositiu d'arrencada *read-only*), de manera que qualsevol canvi fet fora del disc virtual es perd en reiniciar.
+* **Prerequisits assumits:** Comandes UNIX bàsiques (`cd`, `ls`, `ln`, `cp`, `mv`), ús bàsic de l'editor `vi`, *pipes* (`|`) i redireccions.
+* **Convenció del guió:** `$` indica execució com a usuari normal; `#` indica privilegis de superusuari (`root`).
+
+
+
+---
+
+## 2. Anàlisi Profunda: Què volen que aprenguis (Enfocament d'Examen)
+
+El laboratori elimina expressament l'instal·lador automàtic de Debian perquè vegis "les entranyes" de com neix un sistema Linux. A efectes d'un examen pràctic d'ASO, els professors no volen que memoritzis una recepta cega, sinó que dominis **cinc pilars estructurals**:
+
+1. **La cadena completa d'arrencada (Boot Chain):** Com el firmware **UEFI** llegeix una taula **GPT**, busca la partició **ESP** (FAT32), carrega el gestor d'arrencada **GRUB**, aquest carrega el nucli (*kernel*) amb el `grub.cfg` correcte, el nucli munta `/` segons `/etc/fstab` i llença el procés **PID 1 (`systemd`)**.
+
+
+2. **Diferència entre espai viu (*Live OS*) i sistema destí (`chroot`):** Entendre per què muntes les particions dins `/linux`, per què calen els *bind mounts* (`/dev`, `/proc`, `/sys`, `/run`) perquè les eines del sistema instal·lat vegin el maquinari real, i què significa canviar l'arrel lògica amb `chroot`.
+
+
+3. **Efímer vs. Persistent (el clàssic d'examen):** Saber distingir canvis temporals en memòria (`mount`, `ip address add`, `ip route add`, `dhclient`, canvis al Live de GParted) de configuracions persistents en disc (`/etc/fstab`, `/etc/network/interfaces`, `systemctl enable`).
+
+
+4. **Identificació robusta de dispositius i maquinari:** Passar de noms dinàmics dependents del bus (`/dev/sda2`) a identificadors únics immutables (**UUID** amb `blkid`), i saber inspeccionar maquinari sense entorn gràfic (`lspci`, `lsusb`, `dmesg`).
+
+
+5. **Administració segura i gestió de serveis:** Principi de mínim privilegi (treballar amb `aso` i escalar amb `sudo` en lloc d'usar `root` directament), gestió moderna de dimonis i registres (`systemctl`, `journalctl`) i accés remot segur (`openssh-server`).
+
+
+
+---
+
+## 3. Conceptes Teòrics Clau
+
+### Maquinari, Discs i Particionament
+
+* **Busos i dispositius:** Els fitxers de dispositiu resideixen a `/dev`. Els busos PCI i USB s'inspeccionen amb `lspci` i `lsusb`, i el mapeig que en fa el nucli durant l'arrencada es consulta amb `dmesg`.
+* **Nomenclatura de discs:** Els discs SATA (i històricament SCSI) segueixen `/dev/sd[a-z][1-N]` (p. ex., `/dev/sdb5` és la 5a partició del 2n disc SATA). Els discs flash NVMe fan servir `/dev/nvme...` (presents en màquines físiques, no en aquesta VM).
+* **GPT vs. BIOS/MBR:** Una taula de particions **GPT** permet fins a **128 particions** sense les limitacions clàssiques de particions primàries/esteses. En sistemes UEFI cal una partició dedicada **ESP** (*EFI System Partition*, codi `EF00`) formatada obligatòriament en **FAT32 (`vfat`)**.
+* **Sistemes de fitxers i Swap:** L'estàndard *de facto* a Linux és **ext4** (tot i que s'esmenten `btrfs`, `reiserfs`, `vfat`). La partició `swap` actua com a àrea d'intercanvi de memòria (recomanat el doble de la RAM, comprovable amb `free`).
+* **UUIDs:** Com que `/dev/sdX` depèn de l'ordre de detecció al bus SATA/USB, referenciar particions per nom a `/etc/fstab` pot trencar l'arrencada si es connecta el disc a un altre equip. L'**UUID** resol el problema identificant cada partició de manera única.
+
+
+
+### Arrencada, Fitxers de Configuració i Credencials
+
+* **Bootloaders (segon nivell):** Superen la limitació de la BIOS clàssica (que només arrencava una partició marcada com a *bootable*). Exemples: LILO, **GRUB** i NTLDR. GRUB s'instal·la a `/boot` i a la GPT/UEFI, i la seva configuració final resideix a `/boot/grub/grub.cfg`.
+* **Directori `/etc`:** Conté gairebé tots els fitxers de configuració del sistema en format text pla, editables amb eines de consola (`vi`, `grep`, `sed`, `tail`, `cut`).
+* **Contrasenyes:** No s'emmagatzemen en text pla; els *hashes* es guarden a `/etc/shadow` i es modifiquen mitjançant `passwd`.
+
+
+
+### `systemd` i el Procés `init`
+
+* **Procés `init` (PID 1):** Primer procés creat en arrencar un SO Unix. És l'arrel de la jerarquia de processos, adopta processos orfes, arrenca dimonis d'espai d'usuari, crea sòcols, munta sistemes de fitxers i inicialitza maquinari.
+* **Evolució històrica:** Els sistemes antics —**BSD-style** (`/etc/rc`) i **SysVinit** (basat en *runlevels*)— tenien el defecte de ser **seqüencials** (arrencada lenta). Alternatives modernes: `systemd`, `upstart`, `s6`, `launchd`.
+* **Arquitectura `systemd`:**
+* **Units (11 tipus):** `service`, `socket`, `target`, `device`, `mount`, `automount`, `timer`, `swap`, `path`, `slice` i `scope`.
+* **Unit files:** Fitxers de text pla acabats en el tipus (p. ex., `ssh.service`, `boot.mount`), organitzats en seccions (`[Unit]`, `[Install]`, `[Service]`, `[Socket]`) amb directives `Clau=Valor`.
+* **Dependències:** Es defineixen amb les directives `Wants`, `Requires`, `After` i `Before` (nota tècnica: el guió esmenta `[Init]` i `Want`/`Require`, però a la pràctica de `systemd` la secció real és `[Unit]` i en plural `Wants=`/`Requires=`).
+* **Estats avançats:** Les unitats es poden **emmascarar (*masked*)** perquè no es puguin activar ni manualment ni en arrencar fins que es desenmascarin. També existeixen instàncies d'usuari (`systemd --user`) i gestió remota (`systemctl --host=`).
+
+
+* **Ecosistema `systemd`:** `systemd-journald.service` (logs consultables amb `journalctl`), `systemd-logind.service` (gestor de sessions/login), `systemd-networkd.service` (xarxa) i serveis d'aturada (`halt`, `poweroff`, `reboot`, `kexec`, `shutdown`).
+
+
+
+---
+
+## 4. Flux de Procés Pas a Pas (Pipeline del Lab)
+
+1. **Preparació de la VM (OpenNebula):** Crear VM amb plantilla `GParted-UEFI`, esperar estat verd, obrir consola VNC, triar teclat espanyol i opció `0` d'entorn gràfic. Tancar GParted GUI, obrir terminal i fer `sudo su`.
+
+
+2. **Identificació de maquinari:** Executar `lspci`, `lsusb` i `dmesg` per identificar targeta de xarxa, disc dur i els seus noms a `/dev`.
+
+
+3. **Particionament GPT (`gdisk /dev/sda`):**
+* Consultar sectors/mida, esborrar taula prèvia amb `o`, crear particions segons la taula de disseny, guardar i sortir (`w`).
+* Si el nucli no refresca les particions a `/dev`, executar `partprobe`.
+
+
+
+
+
+| Dispositiu | Tipus / Codi GPT | Mida (Taula 1.2) | Punt de muntatge | Format / Notes |
+| --- | --- | --- | --- | --- |
+| `/dev/sda1` | EFI System Partition (`EF00`) | 512 MB | `/boot/efi` | Obligatòriament **FAT32 (`vfat`)** |
+| `/dev/sda2` | Linux (`8304`) | 10 GB+ (nota: 30 GB ideal) | `/` | `ext4`. Sistema principal |
+| `/dev/sda3` | Linux (`8300`) | 6 GB (5 GB suficient) | `/usr/local` | `ext4`. Apps compilades manualment |
+| `/dev/sda4` | Linux (`8302`) | 7 GB | `/home` | `ext4`. Dades d'usuaris |
+| `/dev/sda5` | Swap (`8200`) | 4 GB | *(cap)* | Swap (2x RAM; mirar `free`) |
+| `/dev/sda6` | Linux (`8300`) | REST | *(cap)* | Reservada per futur ús (**no crear ara**) |
+
+
+
+4. **Formatatge:** Inicialitzar swap (`mkswap /dev/sda5`), formatar ESP en FAT32 (`mkfs -t vfat /dev/sda1`) i formatar la resta en `ext4` (`mkfs -t ext4 /dev/sdaX`).
+
+
+5. **Muntatge jeràrquic sobre `/linux`:**
+* Crear `/linux` i muntar-hi primer `/dev/sda2` (`/`).
+* **Després** de muntar `/linux`, crear els directoris interns (`/linux/boot/efi`, `/linux/usr/local`, `/linux/home`) i muntar-hi les respectives particions.
+
+
+
+
+6. **Instal·lació del sistema base:** Entrar a `/linux` i descarregar/descomprimir la imatge preempaquetada en *streaming* via *pipe*:
+```bash
+cd /linux
+wget -O- https://asoserver.ac.upc.edu/aso-install.tar.xz | tar xJf -
+
+```
+
+
+
+
+7. **Muntatge de sistemes virtuals auxiliars (*bind mounts*):** Exposar els dispositius i estructures del nucli actiu dins `/linux`:
+
+```bash
+for i in /dev /dev/pts /proc /sys /run; do mount -B $i /linux/$i; done
+
+```
+
+Verificar amb `mount` sense paràmetres.
+8. **Configuració bàsica pre-arrencada (`/linux/etc/fstab`):** Editar `/linux/etc/fstab` amb entrades per `swap` (`0 0`), `/` (`0 1`) i la resta de particions (`0 2`).
+9. **Entrar al sistema instal·lat (`chroot /linux`):**
+
+* **Teclat i *locales*:** `dpkg-reconfigure locales`, `dpkg-reconfigure console-data`, `dpkg-reconfigure keyboard-configuration`.
+* **Instal·lació de GRUB (UEFI):** `grub-install --target x86_64-efi /dev/sda` i generar configuració amb `update-grub`.
+* **Contrasenyes:** Canviar les contrasenyes per defecte de `root` i `aso` amb `passwd`.
+* **Sortida neta:** Sortir del `chroot`, desmuntar (`umount`) tots els sistemes de fitxers i reiniciar/apagar (`shutdown` / `poweroff`).
+
+
+
+10. **Post-configuració (dins el nou Debian):**
+* Iniciar sessió com a `aso` (usar `su` o `su -c` fins instal·lar `sudo`).
+* **Ajustos d'ext4:** Configurar freqüència de comprovació de `/dev/sda2` a 28 dies amb `tune2fs`.
+* **Missatges d'inici:** Modificar el bàner pre-login (`/etc/issue`) i el MOTD post-login (`/etc/motd`).
+* **Xarxa en 3 fases:**
+1. *Reset:* `ip link set dev <IF> down` i `up`.
+2. *Manual (temporal):* IP/màscara (`10.4.???.???/24`) amb `ip address`, *gateway* (`10.4.???.1`) amb `ip route`, DNS (`147.83.41.104`) a `/etc/resolv.conf`, provar amb `ping`.
+3. *Estàtica persistent -> DHCP persistent:* Esborrar IP manual (`ip address del`), configurar `/etc/network/interfaces` en `static`, provar amb `ifdown`/`ifup`; després baixar la interfície (`ifdown`) i canviar la configuració de `/etc/network/interfaces` a **DHCP** (alternativa ràpida temporal: `dhclient <IF>`).
+
+
+* **Instal·lar i activar `sudo`:** `apt update && apt install sudo`, després `usermod -a -G sudo aso` (cal tancar sessió i tornar a entrar).
+* **Explorar `systemd`:** Practicar `systemctl` i `journalctl`.
+* **Millorar `/etc/fstab`:** Obtenir UUIDs amb `blkid` i substituir `/dev/sdaX` per `UUID="..."`.
+* **Instal·lar SSH:** `apt install openssh-server`, comprovar `systemctl status sshd` i connectar des de l'equip físic amb `ssh aso@<IP>`.
+
+
+
+
+
+---
+
+## 5. Inventari d'Eines, Comandes i Fitxers Crítics
+
+| Categoria | Comandes / Fitxers del Lab 1 | Funció principal |
+| --- | --- | --- |
+| **Maquinari i Discs** | `lspci`, `lsusb`, `dmesg`, `free`, `gdisk`, `partprobe`, `blkid` | Inspeccionar busos/RAM, particionar GPT, refrescar taula i veure UUIDs |
+| **Filesystems** | `mkswap`, `mkfs -t <tipus>`, `mount`, `mount -B`, `umount`, `tune2fs` | Formatar, muntar/desmuntar, *bind mount* i ajustar paràmetres d'ext3/ext4 |
+| **Instal·lació i Entorn** | `wget -O-`, `tar xJf -`, `chroot`, `dpkg-reconfigure`, `vi` | Descarregar/descomprimir en *pipe*, canviar arrel i reconfigurar paquets Debian |
+| **Arrencada i Usuaris** | `grub-install`, `update-grub`, `passwd`, `su`, `sudo`, `usermod -a -G`, `shutdown`, `poweroff` | Instal·lar GRUB UEFI, gestionar contrasenyes, permisos i aturada |
+| **Xarxa i Remot** | `ip link`, `ip address`, `ip route`, `ping`, `ifdown`, `ifup`, `dhclient`, `ssh`, `apt` | Configurar xarxa efímera/persistent, provar connectivitat i instal·lar paquets |
+| **Serveis i Logs** | `systemctl` (`list-units`, `status`, `cat`, `list-dependencies`, `show`, `start/stop/restart`, `enable/disable`, `edit`, `--host`, `--state=help`), `journalctl` (`--since`, `-n`, `--disk-usage`, `-u`) | Gestió completa d'unitats `systemd` i consulta del registre centralitzat |
+| **Fitxers Clau** | `/etc/fstab`, `/etc/shadow`, `/etc/issue`, `/etc/motd`, `/etc/resolv.conf`, `/etc/network/interfaces`, `/boot/grub/grub.cfg` | Fitxers de configuració crítics manipulats o generats al laboratori |
+
+
+
+---
+
+## 6. Recull Complet d'Exercicis i Preguntes del Guió (`?`)
+
+Aquestes són totes les preguntes i tasques explícites del PDF que convé tenir resoltes i documentades al teu repositori Git:
+
+1. **Taula 1.1 (Maquinari):** Identificar model de maquinari i nom de dispositiu (`/dev/...`) per a la **Network Card** i el **Hard Drive** usant `lspci`, `lsusb` i `dmesg`.
+2. **Nous fitxers de particions (1.4.2):** Escriure els noms complets dels nous fitxers de dispositiu creats a `/dev` després de `gdisk`.
+3. **Flag `-B` de `mount` (1.4.6):** Quin és el propòsit del flag `-B` a la comanda `mount`?
+4. **Sistemes virtuals a `fstab` (1.5.1):** Per què `/proc` i `/sys` no tenen cap dispositiu físic associat?
+5. **Contrasenyes i apagat (1.5.5):** Canviar contrasenyes de `aso` i `root`. Com has executat la comanda `shutdown`?
+6. **Paràmetres de `tune2fs` (1.6.1):** Canviar la freqüència de comprovació de `/dev/sda2` a 28 dies. Quins altres paràmetres es poden ajustar amb `tune2fs`?
+7. **Missatges d'inici (1.6.2):**
+* On es troben habitualment els fitxers de configuració?
+* Quin fitxer conté el missatge pre-login ("Debian GNU/Linux 11") i quina comanda has utilitzat per trobar-lo?
+* Quin fitxer has modificat per al MOTD?
+
+
+8. **Configuració de xarxa (1.6.3):**
+* Quines interfícies hi ha presents al teu sistema?
+* Quina comanda fas servir per configurar la IP?
+* Quina comanda fas servir per afegir el *default gateway*?
+* Especifica la comanda `ping` utilitzada per provar la connexió.
+* Quins canvis has fet a `/etc/network/interfaces` per passar a DHCP?
+
+
+
+
+
+---
+
+## 7. Punts Crítics, "Trampes" i Detalls a Vigilar
+
+* **Mida del disc virtual vs. Taula 1.2:** A la captura d'OpenNebula (Fig. 1.3) el disc buit és de **30 GB** (`x2-2GB-disco-vacio-30Gb-aso`), mentre que els comentaris de la Taula 1.2 suggereixen "almenys 30 GB per `/`" i "100 GB per `/home`" pensant en un PC real. **En la VM cal cenyir-se a la columna "Size"** (512 MB + ~10-12 GB + 6 GB + 7 GB + 4 GB = ~27-29 GB) per no quedar-te sense espai i deixar una mica de marge per `/dev/sda6` en labs futurs.
+
+
+* **L'ordre de muntatge a `/linux`:** Si crees `/linux/home` *abans* de muntar `/dev/sda2` a `/linux`, en muntar `/dev/sda2` quedarà ocult i hauràs de tornar-los a crear dins la partició arrel nova.
+
+
+* **Errors tipogràfics/OCR al PDF en copiar comandes:**
+* A la secció 1.4.5, el comandament real porta `-O-` (lletra O majúscula, sortida estàndard) i un *pipe* `|` cap a `tar xJf -` (amb guió final per llegir de *stdin*).
+* A la secció 1.4.6, assegura't de posar espais entre els directoris del bucle `for`: `/dev /dev/pts /proc /sys /run`.
+* A la secció 1.5.4, deixa espai abans de `--target`: `grub-install --target=x86_64-efi /dev/sda` (assegurant que `/boot/efi` està muntat dins del `chroot`).
+
+
+* **Canvi de grup `sudo`:** Afegir `aso` al grup `sudo` amb `usermod -a -G sudo aso` no s'aplica a la sessió actual; cal fer *logout* i *login* de nou.
+
+
+* **Passar `/etc/fstab` a UUID:** No t'oblidis de posar també el `UUID` (o verificar format correcte) de `/boot/efi` (`vfat`) i de la `swap`, i provar que no hi hagi errors de sintaxi (un error a `/etc/fstab` pot bloquejar la següent arrencada).
+
+
+
+Aquest bolcat ja està llest perquè el copiïs al teu Git o a qualsevol altre xat com a context base. Per on vols que comencem a treballar el lab junts: ja tens la VM de `GParted-UEFI` creada a OpenNebula o prefereixes que repassem primer les respostes a les preguntes teòriques (`?`) abans d'engegar-la?
