@@ -112,7 +112,7 @@ exit
 
 o
 su -c "..."
-
+```
 
 #### Tunef:
 (copy paste de apunts)
