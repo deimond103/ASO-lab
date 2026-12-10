@@ -64,7 +64,12 @@ Despres de aixo fem el wget anantlo a buscar en el serveraso... OJO, ens diu que
 cd /linux
 wget --no-check-certificate -O- https://asoserver.ac.upc.edu/aso-install.tar.xz | tar xJf -
 ```
-
+Abans de res el que hem de fer es fer el Bind-mount per els directoris aquests raros... Esta en el tutorial de AA_EXAMENS
+```bash
+for i in /dev /dev/pts /proc /sys /run; do
+  mount -B $i /linux/$i
+done
+```
 Ara passem a fer coses amb el **linux/etc/fstab** Per a acabar de configurar els dispositius!
 
 ```bash
@@ -89,6 +94,7 @@ dpkg-reconfigure keyboard-configuration
 ### Intsallacio final:
 Ara ja anem al boot i fem boot del SO:
 ```
+chroot /linux
 grub-install --target=x86_64-efi /dev/sda
 update-grub
 ```
